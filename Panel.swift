@@ -11,7 +11,7 @@ final class GlassPanel: NSPanel {
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false  // it draws a dark outline and halo around the glass
         level = .statusBar
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
