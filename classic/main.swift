@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, @preco
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "PinBar")
+        statusItem.button?.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pin Up")
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -69,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, @preco
         menu.addItem(login)
         menu.addItem(.separator())
         menu.addItem(note("Click: preview   ⌥: open   ⌘: show in Finder"))
-        menu.addItem(action("Quit PinBar", #selector(quit)))
+        menu.addItem(action("Quit Pin Up", #selector(quit)))
     }
 
     private func fill(_ menu: FolderMenu) {

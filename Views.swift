@@ -10,7 +10,7 @@ struct PanelView: View {
             searchBar
             Divider().opacity(0.5)
             HStack(spacing: 0) {
-                Sidebar(library: library).frame(width: 170)
+                Sidebar(library: library).frame(width: 180)
                 Divider().opacity(0.5)
                 FileList(library: library).frame(width: 300)
                 PreviewPane(library: library).padding([.trailing, .bottom], 12).padding(.top, 10)
@@ -18,12 +18,13 @@ struct PanelView: View {
         }
         .onAppear { searchFocused = true }
         .onChange(of: library.openCount) { searchFocused = true }
+        .onChange(of: library.siteEdit) { _, edit in if edit == nil { searchFocused = true } }
     }
 
     private var searchBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Search pinned folders and apps", text: $library.query)
+            TextField("Search everything you’ve pinned", text: $library.query)
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
             if library.isSearching {
@@ -61,7 +62,29 @@ private struct Sidebar: View {
                     }
                     if !library.apps.isEmpty {
                         heading("Apps").padding(.top, 12)
-                        ForEach(library.apps, id: \.path) { app in AppRow(library: library, app: app) }
+                        ForEach(library.apps, id: \.path) { app in
+                            LaunchRow(name: app.appName, icon: NSWorkspace.shared.icon(forFile: app.path),
+                                      help: "Open \(app.appName)", action: { library.open(app) }) {
+                                Button("Show in Finder") { library.reveal(app) }
+                                Button("Unpin") { library.unpinApp(app) }
+                            }
+                        }
+                    }
+                    if !library.sites.isEmpty || library.siteEdit != nil {
+                        heading("Websites").padding(.top, 12)
+                        ForEach(library.sites) { site in
+                            if library.siteEdit == .rename(site) {
+                                SiteField(library: library, edit: .rename(site))
+                            } else {
+                                LaunchRow(name: site.name, icon: library.siteIcons[site.id],
+                                          help: site.url.absoluteString, action: { library.openSite(site.url) }) {
+                                    Button("Rename") { library.siteEdit = .rename(site) }
+                                    Button("Refresh Icon") { library.lookUp(site) }
+                                    Button("Unpin") { library.unpinSite(site) }
+                                }
+                            }
+                        }
+                        if library.siteEdit == .add { SiteField(library: library, edit: .add) }
                     }
                 }
             }
@@ -70,15 +93,22 @@ private struct Sidebar: View {
                 Menu("Pin something", systemImage: "plus") {
                     Button("Pin a Folder…") { library.chooseFolders() }
                     Button("Pin an App…") { library.chooseApps() }
+                    Button("Pin a Website") { library.siteEdit = .add }
                 }
                 .menuIndicator(.hidden).fixedSize()
-                .help("Pin a folder or app")
+                .help("Pin a folder, app or website")
                 Spacer()
                 Menu("Options", systemImage: "gearshape") {
+                    Picker("Open Websites In", selection: Binding(
+                        get: { Browser.usesNewWindow }, set: { Browser.usesNewWindow = $0 })) {
+                        Text("New Tab").tag(false)
+                        Text("New Window").tag(true)
+                    }
+                    .pickerStyle(.menu)
                     Toggle("Open at Login", isOn: Binding(
                         get: { library.opensAtLogin }, set: { library.setOpensAtLogin($0) }))
                     Divider()
-                    Button("Quit PinBar") { NSApp.terminate(nil) }
+                    Button("Quit Pin Up") { NSApp.terminate(nil) }
                 }
                 .menuIndicator(.hidden).fixedSize()
                 .help("Options")
@@ -95,26 +125,76 @@ private struct Sidebar: View {
     }
 }
 
-private struct AppRow: View {
-    let library: Library
-    let app: URL
+/// An app or website in the sidebar. Clicking it opens it.
+private struct LaunchRow<MenuItems: View>: View {
+    let name: String
+    let icon: NSImage?
+    let help: String
+    let action: () -> Void
+    @ViewBuilder let menu: MenuItems
     @State private var hovering = false
 
     var body: some View {
-        Button { library.open(app) } label: {
+        Button(action: action) {
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: app.path))
-                    .resizable().frame(width: 18, height: 18)
-                Text(app.appName).lineLimit(1).truncationMode(.middle)
+                ItemIcon(image: icon)
+                Text(name).lineLimit(1).truncationMode(.tail)
             }
             .rowStyle(selected: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Open \(app.appName)")
-        .contextMenu {
-            Button("Show in Finder") { library.reveal(app) }
-            Button("Unpin") { library.unpinApp(app) }
+        .help(help)
+        .contextMenu { menu }
+    }
+}
+
+/// An icon at list size, or a globe for a website whose icon isn't known.
+private struct ItemIcon: View {
+    let image: NSImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().clipShape(.rect(cornerRadius: 4))
+            } else {
+                Image(systemName: "globe").resizable().foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 18, height: 18)
+    }
+}
+
+private struct SiteField: View {
+    let library: Library
+    let edit: SiteEdit
+    @State private var text = ""
+    @State private var isInvalid = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            TextField(edit == .add ? "youtube.com" : "Name", text: $text)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onSubmit(submit)
+                .onChange(of: text) { isInvalid = false }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(.primary.opacity(0.08), in: .rect(cornerRadius: 8))
+            Text(isInvalid ? "That isn’t a web address" : "Return to save, Esc to cancel")
+                .font(.caption).foregroundStyle(isInvalid ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .padding(.horizontal, 8)
+        }
+        .onAppear {
+            if case .rename(let site) = edit { text = site.name }
+            focused = true
+        }
+    }
+
+    private func submit() {
+        switch edit {
+        case .add: isInvalid = !library.addSite(text)
+        case .rename(let site): library.renameSite(site, to: text)
         }
     }
 }
@@ -157,10 +237,10 @@ private struct FileList: View {
     }
 
     private var message: String? {
-        if library.pins.isEmpty, !library.isSearching { return "Pin a folder with the + button to get started." }
+        if library.pins.isEmpty, !library.isSearching { return "Use the + button to pin a folder, app or website." }
         guard library.shown.isEmpty else { return nil }
         if library.isSearching { return library.isIndexing ? "Searching…" : "No matches" }
-        return library.canRead ? "This folder is empty" : "PinBar can’t read this folder"
+        return library.canRead ? "This folder is empty" : "Pin Up can’t read this folder"
     }
 
     private var list: some View {
@@ -179,13 +259,18 @@ private struct FileList: View {
         .id(library.isSearching ? "search" : library.folder?.path ?? "")  // start each folder at the top
     }
 
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     private func row(_ entry: Entry) -> some View {
         Button {
             library.activate(entry, inFinder: NSEvent.modifierFlags.contains(.command))
         } label: {
             HStack(spacing: 8) {
-                Image(nsImage: NSWorkspace.shared.icon(forFile: entry.url.path))
-                    .resizable().frame(width: 18, height: 18)
+                ItemIcon(image: entry.kind == .site
+                    ? library.siteIcons[entry.id] : NSWorkspace.shared.icon(forFile: entry.url.path))
                 VStack(alignment: .leading, spacing: 0) {
                     Text(entry.name).lineLimit(1).truncationMode(.middle)
                     if !entry.location.isEmpty {
@@ -206,11 +291,13 @@ private struct FileList: View {
         .buttonStyle(.plain)
         .onHover { if $0 { library.hover(entry) } }
         .contextMenu {
-            Button("Open") { library.open(entry.url) }
-            Button("Show in Finder") { library.reveal(entry.url) }
-            Button("Copy Path") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(entry.url.path, forType: .string)
+            if entry.kind == .site {
+                Button("Open") { library.openSite(entry.url) }
+                Button("Copy Link") { copy(entry.url.absoluteString) }
+            } else {
+                Button("Open") { library.open(entry.url) }
+                Button("Show in Finder") { library.reveal(entry.url) }
+                Button("Copy Path") { copy(entry.url.path) }
             }
         }
     }

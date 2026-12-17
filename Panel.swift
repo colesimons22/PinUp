@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// A borderless panel that can still take typing, without making PinBar the active app.
+/// A borderless panel that can still take typing, without making Pin Up the active app.
 final class GlassPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
@@ -36,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let button = statusItem.button!
-        button.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "PinBar")
+        button.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: "Pin Up")
         button.target = self
         button.action = #selector(toggle)
         button.sendAction(on: .leftMouseDown)
@@ -51,6 +51,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               name: NSWorkspace.didActivateApplicationNotification, object: nil)
         workspace.addObserver(self, selector: #selector(close),
                               name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        NSApp.mainMenu = editMenu()
+
+        // A menu bar app starts silently, so show new users where it is.
+        if !UserDefaults.standard.bool(forKey: "hasOpenedBefore") {
+            UserDefaults.standard.set(true, forKey: "hasOpenedBefore")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { if !self.panel.isVisible { self.open() } }
+        }
+    }
+
+    /// Opening the app again while it's running shows the panel, even if the icon is hidden by the notch.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !panel.isVisible { open() }
+        return false
+    }
+
+    /// Never visible, but without it ⌘V and friends do nothing in text fields.
+    private func editMenu() -> NSMenu {
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
+        let main = NSMenu()
+        main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
+        return main
     }
 
     @objc private func toggle() { panel.isVisible ? close() : open() }
@@ -128,6 +155,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension Library {
     /// True if the key did something.
     func handle(key: UInt16, command: Bool) -> Bool {
+        if siteEdit != nil {  // typing in the website field
+            if key == 53 { siteEdit = nil }
+            return key == 53
+        }
         switch key {
         case 125: moveSelection(by: 1)
         case 126: moveSelection(by: -1)

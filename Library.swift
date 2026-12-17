@@ -2,10 +2,20 @@ import AppKit
 import Observation
 import ServiceManagement
 
-/// The folders and apps the user has pinned, saved between launches.
+/// The folders, apps and websites the user has pinned, saved between launches.
 enum Pins {
     private static let key = "pinnedFolders"
     private static let appsKey = "pinnedApps"
+
+    private static let sitesKey = "pinnedSites"
+
+    static var sites: [Site] {
+        get {
+            UserDefaults.standard.data(forKey: sitesKey)
+                .flatMap { try? JSONDecoder().decode([Site].self, from: $0) } ?? []
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: sitesKey) }
+    }
 
     static var apps: [URL] {
         get { (UserDefaults.standard.stringArray(forKey: appsKey) ?? []).map { URL(fileURLWithPath: $0) } }
@@ -23,17 +33,21 @@ enum Pins {
     }
 }
 
-/// One file or folder in a list.
+/// One row in a list: a file or folder, or a pinned app or website found by searching.
 struct Entry: Identifiable, Hashable, Sendable {
-    let url: URL
-    let isFolder: Bool
-    let modified: Date?
-    /// Where a search result lives, e.g. "Developer/PinBar". Empty when browsing.
-    var location = ""
-    var isPinnedApp = false
+    enum Kind { case file, folder, app, site }
 
-    var id: String { url.path }
-    var name: String { isPinnedApp ? url.appName : url.lastPathComponent }
+    let url: URL
+    let name: String
+    let kind: Kind
+    let modified: Date?
+    /// Where a search result lives, e.g. "Developer/PinUp". Empty when browsing.
+    var location = ""
+
+    var id: String { kind == .site ? url.absoluteString : url.path }
+    var isFolder: Bool { kind == .folder }
+    /// Apps and websites the user pinned, rather than something inside a pinned folder.
+    var isPinnedItem: Bool { kind == .app || kind == .site }
 
     static let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .contentModificationDateKey]
 
@@ -41,16 +55,25 @@ struct Entry: Identifiable, Hashable, Sendable {
         let values = try? url.resourceValues(forKeys: Entry.keys)
         self.url = url
         self.location = location
-        isFolder = values?.isDirectory == true && values?.isPackage != true
+        name = url.lastPathComponent
+        kind = values?.isDirectory == true && values?.isPackage != true ? .folder : .file
         modified = values?.contentModificationDate
     }
 
     init(app: URL) {
         url = app
-        isFolder = false
+        name = app.appName
+        kind = .app
         modified = nil
         location = "App"
-        isPinnedApp = true
+    }
+
+    init(site: Site) {
+        url = site.url
+        name = site.name
+        kind = .site
+        modified = nil
+        location = Site.bareHost(site.url)
     }
 }
 
@@ -105,7 +128,7 @@ enum Disk {
         return found
     }
 
-    /// Every word must appear in the name or location. Pinned apps rank first, then name matches, then newest.
+    /// Every word must appear in the name or location. Pinned apps and websites rank first, then name matches, then newest.
     static func search(_ query: String, in index: [Entry]) -> [Entry] {
         let words = query.split(separator: " ").map(String.init)
         guard let first = words.first else { return [] }
@@ -118,7 +141,7 @@ enum Disk {
                 inName($0) || entry.location.range(of: $0, options: .caseInsensitive) != nil
             }) else { continue }
             let starts = name.range(of: first, options: [.caseInsensitive, .anchored]) != nil
-            let rank = entry.isPinnedApp ? -1 : words.allSatisfy(inName) ? (starts ? 0 : 1) : 2
+            let rank = entry.isPinnedItem ? -1 : words.allSatisfy(inName) ? (starts ? 0 : 1) : 2
             ranked.append((entry, rank))
         }
         ranked.sort {
@@ -129,11 +152,17 @@ enum Disk {
     }
 }
 
+/// The text field in the sidebar for adding a website, or renaming one.
+enum SiteEdit: Equatable { case add, rename(Site) }
+
 /// What the panel is showing.
 @MainActor @Observable
 final class Library {
     private(set) var pins = Pins.all
     private(set) var apps = Pins.apps
+    private(set) var sites = Pins.sites
+    private(set) var siteIcons: [String: NSImage] = [:]
+    var siteEdit: SiteEdit?
     private(set) var pin: URL?
     private(set) var folder: URL?
     private(set) var canRead = true
@@ -166,6 +195,10 @@ final class Library {
 
     func panelDidOpen() {
         openCount += 1
+        siteEdit = nil
+        for site in sites where siteIcons[site.id] == nil {
+            siteIcons[site.id] = NSImage(contentsOf: site.iconFile)
+        }
         query = ""
         let current = folder.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
         if let start = current ?? pin ?? pins.first { show(start) }
@@ -207,7 +240,9 @@ final class Library {
     }
 
     func activate(_ entry: Entry, inFinder: Bool = false) {
-        if inFinder {
+        if entry.kind == .site {
+            openSite(entry.url)
+        } else if inFinder {
             reveal(entry.url)
         } else if entry.isFolder {
             if isSearching, let home = pins.first(where: { entry.url.path.hasPrefix($0.path + "/") }) { pin = home }
@@ -221,6 +256,11 @@ final class Library {
     func open(_ url: URL) {
         closePanel()
         NSWorkspace.shared.open(url)
+    }
+
+    func openSite(_ url: URL) {
+        closePanel()
+        Browser.open(url)
     }
 
     func reveal(_ url: URL) {
@@ -260,9 +300,9 @@ final class Library {
         if entry == selection, entry != nil { return }
         selection = entry
         previewTask?.cancel()
-        guard let entry else {
+        guard let entry, entry.kind != .site else {  // Quick Look can't show web pages
             preview = nil
-            scrollTarget = nil
+            if entry == nil { scrollTarget = nil }
             return
         }
         previewTask = Task {
@@ -281,9 +321,8 @@ final class Library {
             let work = Task.detached(priority: .userInitiated) { Disk.index(pins) }
             let found = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled else { return }
-            let appEntries = apps.map { Entry(app: $0) }
-            let appPaths = Set(appEntries.map(\.id))
-            index = appEntries + found.filter { !appPaths.contains($0.id) }
+            let appPaths = Set(apps.map(\.path))
+            index = found.filter { !appPaths.contains($0.id) }
             isIndexing = false
             if isSearching { runSearch() }
         }
@@ -296,7 +335,8 @@ final class Library {
             select(nil)
             return
         }
-        let (query, index) = (query, index)
+        let query = query
+        let index = apps.map { Entry(app: $0) } + sites.map { Entry(site: $0) } + index
         searchTask = Task {
             let work = Task.detached(priority: .userInitiated) { Disk.search(query, in: index) }
             let found = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
@@ -337,6 +377,51 @@ final class Library {
         apps.removeAll { $0.path == url.path }
         Pins.apps = apps
         rebuildIndex()
+    }
+
+    /// False if the text isn't a web address.
+    func addSite(_ text: String) -> Bool {
+        guard let url = Site.url(from: text) else { return false }
+        siteEdit = nil
+        guard !sites.contains(where: { $0.url == url }) else { return true }
+        let site = Site(url: url)
+        sites.append(site)
+        Pins.sites = sites
+        lookUp(site)
+        return true
+    }
+
+    func renameSite(_ site: Site, to name: String) {
+        siteEdit = nil
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let spot = sites.firstIndex(where: { $0.id == site.id }) else { return }
+        sites[spot].name = name
+        Pins.sites = sites
+    }
+
+    func unpinSite(_ site: Site) {
+        sites.removeAll { $0.id == site.id }
+        Pins.sites = sites
+        siteIcons[site.id] = nil
+        try? FileManager.default.removeItem(at: site.iconFile)
+    }
+
+    /// Fills in the real name and icon once the website answers.
+    func lookUp(_ site: Site) {
+        Task {
+            let (name, icon) = await SiteLookup.find(site.url)
+            guard let spot = sites.firstIndex(where: { $0.id == site.id }) else { return }  // unpinned meanwhile
+            if let name, sites[spot].name == Site.hostName(site.url) {  // keep a name the user chose
+                sites[spot].name = name
+                Pins.sites = sites
+            }
+            if let icon {
+                siteIcons[site.id] = NSImage(data: icon)
+                try? FileManager.default.createDirectory(
+                    at: site.iconFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? icon.write(to: site.iconFile)
+            }
+        }
     }
 
     var opensAtLogin: Bool { SMAppService.mainApp.status == .enabled }

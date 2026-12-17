@@ -1,0 +1,19 @@
+Pin Up: quick access to your folders, apps and websites from the menu bar.
+Needs macOS 26 or later.
+
+INSTALL
+1. Drag Pin Up onto the Applications folder in this window.
+2. Open Pin Up from your Applications folder.
+
+THE FIRST TIME
+macOS will say it can't verify Pin Up, because it isn't registered with Apple.
+To allow it:
+1. Click Done on that message (not Move to Trash).
+2. Open System Settings > Privacy & Security and scroll down to Security.
+3. Next to the message about Pin Up, click Open Anyway, then confirm.
+You only need to do this once. Only do it if you trust the person who sent
+you this file.
+
+USE
+Click the pin in the menu bar. Use the + button to pin a folder, app or
+website. To quit, click the gear.
